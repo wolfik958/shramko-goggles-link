@@ -16,7 +16,7 @@ Status: plan only, no code yet.
 | Portal capture + `h264_vaapi`, CQP 22, 100 fps, IDR 3 s, NUT | Tested live on Goggles 3 fw 1300, in `goggles-sender` (not yet inside `eyepiece_pc.py`) |
 | `x11grab` | Untested |
 | `h264_nvenc` on Linux | Untested, and the dev machine has an AMD GPU |
-| `libx264` on Linux | Untested in the goggles. Not in the dev machine's `ffmpeg-free` |
+| `libx264` on Linux | Upstream settings give 12 slices and Constrained Baseline; fix verified with a test pattern ([findings](x264-findings.md)). Untested in the goggles |
 | Linux launcher (USB + deploy) | Untested; Mohamed tests it on real goggles |
 
 ## Layout
@@ -140,17 +140,23 @@ CBR, VBR and filler stripping aren't ported. The tested CQP setting doesn't need
 Reuse the shared `_encoder_args()` settings, adding only BT.709 signalling. Both use Annex-B.
 They need no VAAPI device.
 
-**x264 risk, from x264's documented behaviour (not verified here):**
+**x264 needs a Linux fix** (confirmed, see [x264-findings.md](x264-findings.md)). With the
+shared settings it gave 12 slices per picture and Constrained Baseline profile on the dev
+machine. `pipeline.command()` appends to `-x264-params`, on Linux only:
 
-- `-tune zerolatency` enables sliced threads, which can give several slices per frame. The
-  goggles need one. A likely Linux-only fix is `sliced-threads=0:slices=1` (the latency cost
-  needs measuring).
-- `ultrafast` may signal Baseline profile despite `-profile:v high`, which would fail the
-  validator's High-profile check.
+| Frame rate | Appended | Frames held |
+|---|---|---|
+| up to 60 fps (the x264 default) | `threads=1:8x8dct=1` | 0 |
+| above 60 fps | `sliced-threads=0:threads=2:8x8dct=1` | 1 |
 
-Check both with `validate_stream.py` before calling x264 supported. If the slice problem is
-real, macOS and Windows may have it too. Report it separately instead of changing their
-settings in this PR.
+- With two or more threads, `sliced-threads=0` is required for one slice. Always set `threads`
+  with it: automatic threading held 17 frames on the dev machine.
+- `SHRAMKO_X264_THREADS=2` selects the two-thread string at 60 fps too, for slower CPUs or
+  battery use. One thread fell behind at 60 fps in an uncontrolled run that started on battery.
+- With BT.709 tags, both strings passed `validate_stream.py` on a test pattern. Real capture
+  timing, battery behaviour and the goggles are still untested.
+- macOS and Windows use the same upstream arguments and may have the same problem. Only Linux
+  was measured. Report it separately; don't change their settings in this PR.
 
 ## Reuse from `goggles-sender`
 
@@ -221,7 +227,8 @@ The script detects `dnf` or `apt`, installs dependencies, installs the udev rule
 Debian names and the test-source plugins still need checking on a real install.
 
 - **Fedora codecs:** stock Mesa leaves out H.264 VAAPI encoding. The dev machine uses RPM
-  Fusion's `mesa-va-drivers-freeworld`, and x264 also needs an ffmpeg build that includes it.
+  Fusion's `mesa-va-drivers-freeworld`. x264 also needs an ffmpeg build that includes it, such
+  as RPM Fusion's `ffmpeg` (`ffmpeg-free` didn't have it).
   The script **doesn't enable third-party repos or swap packages**. If the test encode fails,
   it prints the instructions.
 - **venv:** `python3 -m venv --system-site-packages .venv`, so it can use the distro's `gi`,
@@ -281,5 +288,6 @@ Mock the platform flags and compare `encoder_command()` output for each encoder 
    x264). It then stops with the shared error. `SHRAMKO_FRAMING=annexb` is the first thing to try.
 3. **Several GPUs:** v1 uses one render node, overridden by environment variable. It doesn't
    scan them all.
-4. **Other Linux ports:** CONTRIBUTING.md asks for one shared sender. Share this design in
+4. **x264 on battery:** does one thread keep up at 60 fps? This needs a controlled test.
+5. **Other Linux ports:** CONTRIBUTING.md asks for one shared sender. Share this design in
    Discussions before building too far.
